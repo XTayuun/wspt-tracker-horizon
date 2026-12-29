@@ -1,8 +1,8 @@
 --[[
 * WSTracker v2.0.0
 * Ashita v4 addon for HorizonXI to track Weapon Skill points on WSNM Trial (300),
-* KSNM Latent (500), and ToAU / Nyzul Vigil (250) weapons, plus melee killing
-* blows for Chaosbringer (Blade of Darkness: 100 / Blade of Death: 200).
+* KSNM Latent (500), and ToAU / Nyzul Vigil (250-16,000 by Nyzul floor) weapons,
+* plus melee killing blows for Chaosbringer (Blade of Darkness: 100 / Blade of Death: 200).
 *
 * Repository: https://github.com/XTayuun/wspt-tracker-horizon
 --]]
@@ -35,6 +35,11 @@ local MSG_DEFEATS_TARGET   = 6;
 local ENTITY_STATUS_EVENT  = 4;
 local CHECK_TOO_WEAK       = 0x40;
 local MELEE_KILL_WINDOW_S  = 3.0;
+local ZONE_NYZUL_ISLE      = 77;
+local EVENT_NYZUL_TRANSFER = 94;
+local KI_RUNIC_DISC        = 879;
+local KI_RUNIC_KEY         = 880;
+local NYZUL_KI_POLL_S      = 1.0;
 
 -- Skillchain Additional Effect message IDs (0x28 AddEffect.Message)
 local SC_BONUS_MAP = {
@@ -177,7 +182,7 @@ local WEAPON_DB = {
     [17207] = { name = 'Expunger',           target = 500, mode = 'latent',       slot = SLOT_RANGED },
     [17275] = { name = 'Coffinmaker',        target = 500, mode = 'latent',       slot = SLOT_RANGED },
 
-    -- ToAU / Nyzul Vigil Weapons (250 pts default)
+    -- ToAU / Nyzul Vigil Weapons (250-16,000 pts based on Nyzul floor progress)
     [17742] = { name = 'Vorpal Sword',       target = 250, mode = 'vigil',        slot = SLOT_MAIN },
     [17743] = { name = 'Wightslayer',        target = 250, mode = 'vigil',        slot = SLOT_MAIN },
     [17744] = { name = 'Brave Blade',        target = 250, mode = 'vigil',        slot = SLOT_MAIN },
@@ -226,6 +231,10 @@ local default_settings = T{
     },
     weapons             = T{},
     chaosbringer_target = 100,
+    nyzul = T{
+        floor  = 0,
+        source = 'unset', -- 'unset' | 'nodisc' | 'key' | 'packet' | 'manual'
+    },
     custom = T{
         enabled  = false,
         points   = 0,
@@ -239,18 +248,22 @@ local default_settings = T{
 };
 
 local state = {
-    is_open         = T{ true },
-    main_id         = 0,
-    ranged_id       = 0,
-    active_slot     = nil,
-    last_actions    = T{},
-    too_weak_mobs   = T{},
-    dynamis_warned  = false,
-    pos_dirty       = false,
-    pos_last_change = 0,
+    is_open          = T{ true },
+    main_id          = 0,
+    ranged_id        = 0,
+    active_slot      = nil,
+    last_actions     = T{},
+    too_weak_mobs    = T{},
+    dynamis_warned   = false,
+    pos_dirty        = false,
+    pos_last_change  = 0,
+    nyzul_last_check = 0,
+    nyzul_tip_shown  = false,
 };
 
 local s = nil;
+local check_completion;
+local refresh_nyzul_from_key_items;
 
 -------------------------------------------------------------------------------
 -- Chat Helpers
@@ -273,6 +286,68 @@ local function print_error(text)
 end
 
 -------------------------------------------------------------------------------
+-- Nyzul Isle Floor Progress Helpers (Pre-July 2014 / 75-Era Formula)
+-------------------------------------------------------------------------------
+
+local NYZUL_VALID_SOURCES = {
+    unset  = true,
+    nodisc = true,
+    key    = true,
+    packet = true,
+    manual = true,
+};
+
+local function calculate_nyzul_points(floor)
+    local f = math.max(0, math.min(100, math.floor(floor or 0)));
+    if (f >= 100) then
+        return 250;
+    elseif (f >= 80) then
+        return 500 + 20 * (99 - f);
+    elseif (f >= 60) then
+        return 1000 + 40 * (79 - f);
+    elseif (f >= 40) then
+        return 2000 + 80 * (59 - f);
+    elseif (f >= 20) then
+        return 4000 + 160 * (39 - f);
+    elseif (f > 0) then
+        return 8000 + 320 * (19 - f);
+    else
+        return 16000;
+    end
+end
+
+-- Inverts Rune_of_Transfer_Start's 0x034 num[7] bitmask:
+--   0xFFFFFFFC - bit.bxor(bit.lshift(2, floorGroup + 1) - 1, 3)
+local function decode_nyzul_transfer_mask(mask)
+    local signed_mask = bit.tobit(mask);
+    for group = 0, 20 do
+        if (signed_mask == bit.lshift(-1, group + 2)) then
+            return group * 5;
+        end
+    end
+    return nil;
+end
+
+local function get_vigil_target()
+    return calculate_nyzul_points(s.nyzul.floor);
+end
+
+local function get_nyzul_source_label()
+    local src = s.nyzul.source;
+    if (src == 'key') then
+        return 'Runic Key';
+    elseif (src == 'packet') then
+        return 'Auto';
+    elseif (src == 'manual') then
+        return 'Manual';
+    elseif (src == 'nodisc') then
+        return 'No Disc';
+    else
+        return 'Unset';
+    end
+end
+
+-------------------------------------------------------------------------------
 -- Settings Management & Legacy Migration
 -------------------------------------------------------------------------------
 
@@ -283,26 +358,41 @@ local function ensure_weapon_entry(item_id)
     end
 
     if (s.weapons[item_id] == nil) then
-        local default_target = (item_id == CHAOSBRINGER_ID) and (s.chaosbringer_target or 100) or info.target;
+        local default_target;
+        if (item_id == CHAOSBRINGER_ID) then
+            default_target = s.chaosbringer_target or 100;
+        elseif (info.mode == 'vigil') then
+            default_target = get_vigil_target();
+        else
+            default_target = info.target;
+        end
         s.weapons[item_id] = T{
             points   = 0,
             target   = default_target,
             notified = false,
         };
+    elseif (info.mode == 'vigil' and not s.weapons[item_id].custom_target) then
+        local vigil_target = get_vigil_target();
+        if (s.weapons[item_id].target ~= vigil_target) then
+            s.weapons[item_id].target   = vigil_target;
+            s.weapons[item_id].notified = (s.weapons[item_id].points >= vigil_target);
+        end
     end
 
     return s.weapons[item_id];
 end
 
 local function reset_runtime_state()
-    state.main_id         = 0;
-    state.ranged_id       = 0;
-    state.active_slot     = nil;
-    state.last_actions    = T{};
-    state.too_weak_mobs   = T{};
-    state.dynamis_warned  = false;
-    state.pos_dirty       = false;
-    state.pos_last_change = 0;
+    state.main_id          = 0;
+    state.ranged_id        = 0;
+    state.active_slot      = nil;
+    state.last_actions     = T{};
+    state.too_weak_mobs    = T{};
+    state.dynamis_warned   = false;
+    state.pos_dirty        = false;
+    state.pos_last_change  = 0;
+    state.nyzul_last_check = 0;
+    state.nyzul_tip_shown  = false;
 end
 
 local function migrate_legacy_settings()
@@ -355,6 +445,16 @@ local function sync_settings(new_settings)
 
     migrate_legacy_settings();
 
+    -- Normalize nyzul config defensively for older settings files
+    if (type(s.nyzul) ~= 'table') then
+        s.nyzul = T{ floor = 0, source = 'unset' };
+    end
+    local nf = tonumber(s.nyzul.floor);
+    s.nyzul.floor = (nf ~= nil) and math.max(0, math.min(100, math.floor(nf))) or 0;
+    if (not NYZUL_VALID_SOURCES[s.nyzul.source]) then
+        s.nyzul.source = 'unset';
+    end
+
     -- Keep persisted visibility as a boolean for v1.0 compatibility
     if (type(s.display.visible) ~= 'boolean') then
         s.display.visible = true;
@@ -383,6 +483,22 @@ local function get_party()
     return mm and mm:GetParty() or nil;
 end
 
+local function get_player()
+    if (not AshitaCore) then
+        return nil;
+    end
+    local mm = AshitaCore:GetMemoryManager();
+    return mm and mm:GetPlayer() or nil;
+end
+
+local function has_key_item(ki_id)
+    local player = get_player();
+    if (player == nil or player.HasKeyItem == nil) then
+        return nil;
+    end
+    return player:HasKeyItem(ki_id) == true;
+end
+
 local function get_player_server_id()
     local party = get_party();
     if (not party or party:GetMemberIsActive(0) == 0) then
@@ -391,13 +507,16 @@ local function get_player_server_id()
     return party:GetMemberServerId(0) or 0;
 end
 
-local function is_in_dynamis()
+local function get_zone_id()
     local party = get_party();
     if (not party or party:GetMemberIsActive(0) == 0) then
-        return false;
+        return 0;
     end
-    local zone_id = party:GetMemberZone(0) or 0;
-    return DYNAMIS_ZONES[zone_id] == true;
+    return party:GetMemberZone(0) or 0;
+end
+
+local function is_in_dynamis()
+    return DYNAMIS_ZONES[get_zone_id()] == true;
 end
 
 local function get_equipped_item_id(slot)
@@ -430,9 +549,20 @@ local function announce_equipped(item_id)
     if (not info) then
         return;
     end
+    if (info.mode == 'vigil') then
+        refresh_nyzul_from_key_items(false);
+    end
     local entry = ensure_weapon_entry(item_id);
     local mode_label = MODE_STYLES[info.mode].label;
-    print_success(string.format('Equipped %s [%s]: %d / %d', info.name, mode_label, entry.points, entry.target));
+    if (info.mode == 'vigil') then
+        print_success(string.format('Equipped %s [%s]: %d / %d (Nyzul Floor %d - %s)', info.name, mode_label, entry.points, entry.target, s.nyzul.floor, get_nyzul_source_label()));
+        if (s.nyzul.source == 'unset' and not state.nyzul_tip_shown) then
+            print_msg('Runic Disc floor not yet detected. Use /wspt nyzul <0-100> or visit the Nyzul Rune of Transfer to auto-detect.');
+            state.nyzul_tip_shown = true;
+        end
+    else
+        print_success(string.format('Equipped %s [%s]: %d / %d', info.name, mode_label, entry.points, entry.target));
+    end
 end
 
 local function refresh_equipped_weapons(announce)
@@ -451,6 +581,11 @@ local function refresh_equipped_weapons(announce)
 
     local main_tracked   = (WEAPON_DB[new_main] ~= nil and WEAPON_DB[new_main].slot == SLOT_MAIN);
     local ranged_tracked = (WEAPON_DB[new_ranged] ~= nil and WEAPON_DB[new_ranged].slot == SLOT_RANGED);
+
+    if ((main_changed and main_tracked and WEAPON_DB[new_main].mode == 'vigil') or
+        (ranged_changed and ranged_tracked and WEAPON_DB[new_ranged].mode == 'vigil')) then
+        refresh_nyzul_from_key_items(false);
+    end
 
     if (main_changed and main_tracked) then
         state.active_slot = SLOT_MAIN;
@@ -602,7 +737,7 @@ end
 -- Progress Updates & Notifications
 -------------------------------------------------------------------------------
 
-local function check_completion(entry, info, item_id)
+check_completion = function(entry, info, item_id)
     if (entry.points < entry.target or entry.notified) then
         return;
     end
@@ -616,6 +751,78 @@ local function check_completion(entry, info, item_id)
         end
     else
         print_success(string.format('%s COMPLETE! (%d / %d)', info.name, entry.points, entry.target));
+    end
+end
+
+local function apply_nyzul_target_to_vigil_weapons(clear_custom)
+    local new_target = get_vigil_target();
+    for id, entry in pairs(s.weapons) do
+        local info = WEAPON_DB[id];
+        if (info and info.mode == 'vigil') then
+            if (clear_custom) then
+                entry.custom_target = nil;
+            end
+            if (not entry.custom_target) then
+                entry.target = new_target;
+                if (entry.points >= entry.target) then
+                    if ((id == state.main_id or id == state.ranged_id) and not entry.notified) then
+                        check_completion(entry, info, id);
+                    else
+                        entry.notified = true;
+                    end
+                else
+                    entry.notified = false;
+                end
+            end
+        end
+    end
+end
+
+refresh_nyzul_from_key_items = function(announce)
+    if (s.nyzul.source == 'manual' or get_player_server_id() == 0) then
+        return;
+    end
+
+    local has_key  = has_key_item(KI_RUNIC_KEY);
+    local has_disc = has_key_item(KI_RUNIC_DISC);
+    if (has_key == nil or has_disc == nil) then
+        return;
+    end
+
+    if (has_key) then
+        if (s.nyzul.floor ~= 100 or s.nyzul.source ~= 'key') then
+            s.nyzul.floor  = 100;
+            s.nyzul.source = 'key';
+            apply_nyzul_target_to_vigil_weapons(false);
+            settings.save();
+            if (announce) then
+                print_success('Detected Runic Key (Floor 100): Vigil weapon requirement set to 250 WS points.');
+            end
+        end
+    elseif (has_disc) then
+        if (s.nyzul.source == 'nodisc') then
+            s.nyzul.source = 'unset';
+            settings.save();
+        end
+    else
+        -- Never downgrade 'key' or 'packet' during brief zone-in before 0x055 finishes loading
+        if (s.nyzul.source == 'unset') then
+            s.nyzul.floor  = 0;
+            s.nyzul.source = 'nodisc';
+            apply_nyzul_target_to_vigil_weapons(false);
+            settings.save();
+        end
+    end
+end
+
+local function set_nyzul_floor_manual(floor, announce)
+    local f = math.max(0, math.min(100, math.floor(floor or 0)));
+    s.nyzul.floor  = f;
+    s.nyzul.source = 'manual';
+    apply_nyzul_target_to_vigil_weapons(true);
+    settings.save();
+    if (announce) then
+        print_msg(string.format('Nyzul Isle floor set to %d -> Vigil weapon requirement: %d WS points.', f, calculate_nyzul_points(f)));
     end
 end
 
@@ -726,6 +933,7 @@ end
 -------------------------------------------------------------------------------
 
 ashita.events.register('load', 'wstracker_load_cb', function ()
+    refresh_nyzul_from_key_items(false);
     refresh_equipped_weapons(false);
 end);
 
@@ -738,6 +946,65 @@ ashita.events.register('packet_in', 'wstracker_packet_cb', function (e)
         state.last_actions   = T{};
         state.too_weak_mobs  = T{};
         state.dynamis_warned = false;
+        return;
+    end
+
+    if (e.id == 0x055) then
+        state.nyzul_last_check = 0;
+        return;
+    end
+
+    if (e.id == 0x034) then
+        if (e.size < 0x2E or e.data == nil or #e.data < 0x2E) then
+            return;
+        end
+
+        -- Verified against GP_SERV_COMMAND_EVENTNUM (0x034_eventnum.cpp):
+        --   0x2A EventNum = Zone ID, 0x2C EventPara = Event ID
+        local event_zone = struct.unpack('H', e.data, 0x2A + 1);
+        local event_id   = struct.unpack('H', e.data, 0x2C + 1);
+        local param0     = struct.unpack('L', e.data, 0x08 + 1);
+        local floor_mask = struct.unpack('L', e.data, 0x24 + 1);
+
+        if (event_zone == ZONE_NYZUL_ISLE and event_id == EVENT_NYZUL_TRANSFER and param0 == KI_RUNIC_DISC) then
+            local detected_floor = decode_nyzul_transfer_mask(floor_mask);
+            if (detected_floor ~= nil and s.nyzul.source ~= 'manual' and has_key_item(KI_RUNIC_KEY) ~= true) then
+                if (s.nyzul.floor ~= detected_floor or s.nyzul.source ~= 'packet') then
+                    s.nyzul.floor  = detected_floor;
+                    s.nyzul.source = 'packet';
+                    apply_nyzul_target_to_vigil_weapons(false);
+                    settings.save();
+                    print_success(string.format('Detected Nyzul Isle Floor %d from Rune of Transfer (Vigil WS requirement: %d pts).', detected_floor, calculate_nyzul_points(detected_floor)));
+                end
+            end
+        end
+        return;
+    end
+
+    if (e.id == 0x02A) then
+        if (e.size < 0x1C or e.data == nil or #e.data < 0x1C or get_zone_id() ~= ZONE_NYZUL_ISLE) then
+            return;
+        end
+
+        -- Verified against GP_SERV_COMMAND_TALKNUMWORK (0x02a_talknumwork.cpp) & Rune_of_Transfer FLOOR_RECORD
+        local unique_no = struct.unpack('L', e.data, 0x04 + 1);
+        local param0    = struct.unpack('L', e.data, 0x08 + 1);
+        local param1    = struct.unpack('L', e.data, 0x0C + 1);
+        local param2    = struct.unpack('L', e.data, 0x10 + 1);
+        local param3    = struct.unpack('L', e.data, 0x14 + 1);
+        local my_id     = get_player_server_id();
+
+        if (my_id ~= 0 and unique_no == my_id and param0 == KI_RUNIC_DISC and param1 >= 1 and param1 <= 100 and param2 == 0 and param3 == 0) then
+            if (has_key_item(KI_RUNIC_KEY) ~= true and (s.nyzul.source ~= 'manual' or param1 > s.nyzul.floor)) then
+                if (s.nyzul.floor ~= param1 or s.nyzul.source ~= 'packet') then
+                    s.nyzul.floor  = param1;
+                    s.nyzul.source = 'packet';
+                    apply_nyzul_target_to_vigil_weapons(false);
+                    settings.save();
+                    print_success(string.format('Recorded Nyzul Isle Floor %d (Vigil WS requirement: %d pts).', param1, calculate_nyzul_points(param1)));
+                end
+            end
+        end
         return;
     end
 
@@ -877,6 +1144,46 @@ local function render_tracker_block(key, entry, info, item_id)
             imgui.SetTooltip(next_target == 200 and 'Switch to Blade of Death (200 kills)' or 'Switch to Blade of Darkness (100 kills)');
         end
     end
+
+    if (info.mode == 'vigil') then
+        local floor_color = COLOR_DIM;
+        if (s.nyzul.source == 'unset') then
+            floor_color = COLOR_PAUSED;
+        elseif (s.nyzul.floor >= 100) then
+            floor_color = COLOR_COMPLETE;
+        end
+        imgui.TextColored(floor_color, string.format('Nyzul Floor: %d (%s)%s', s.nyzul.floor, get_nyzul_source_label(), entry.custom_target and ' [Custom]' or ''));
+
+        if (imgui.SmallButton(string.format('-5##nyz_dec_%s', key))) then
+            local next_floor = math.max(0, math.floor((s.nyzul.floor - 1) / 5) * 5);
+            set_nyzul_floor_manual(next_floor, true);
+        end
+        if (imgui.IsItemHovered()) then
+            imgui.SetTooltip('Decrease Nyzul Isle floor progress (-5)');
+        end
+        imgui.SameLine();
+        if (imgui.SmallButton(string.format('+5##nyz_inc_%s', key))) then
+            local next_floor = math.min(100, (math.floor(s.nyzul.floor / 5) + 1) * 5);
+            set_nyzul_floor_manual(next_floor, true);
+        end
+        if (imgui.IsItemHovered()) then
+            imgui.SetTooltip('Increase Nyzul Isle floor progress (+5)');
+        end
+        if (s.nyzul.source == 'manual' or entry.custom_target) then
+            imgui.SameLine();
+            if (imgui.SmallButton(string.format('Auto##nyz_auto_%s', key))) then
+                s.nyzul.source = 'unset';
+                s.nyzul.floor  = 0;
+                refresh_nyzul_from_key_items(false);
+                apply_nyzul_target_to_vigil_weapons(true);
+                settings.save();
+                print_msg(string.format('Nyzul Isle auto-detection enabled: Floor %d (%s) -> %d WS points.', s.nyzul.floor, get_nyzul_source_label(), get_vigil_target()));
+            end
+            if (imgui.IsItemHovered()) then
+                imgui.SetTooltip('Re-enable automatic Nyzul detection (Runic Key & Rune of Transfer)');
+            end
+        end
+    end
 end
 
 ashita.events.register('d3d_present', 'wstracker_present_cb', function ()
@@ -892,6 +1199,12 @@ ashita.events.register('d3d_present', 'wstracker_present_cb', function ()
     local player = GetPlayerEntity();
     if (player == nil or player.Status == ENTITY_STATUS_EVENT) then
         return;
+    end
+
+    local now = os.clock();
+    if ((now - state.nyzul_last_check) >= NYZUL_KI_POLL_S) then
+        state.nyzul_last_check = now;
+        refresh_nyzul_from_key_items(true);
     end
 
     refresh_equipped_weapons(true);
@@ -984,6 +1297,7 @@ local function print_help()
     print_msg('  target <n>               - Set active target goal to <n>.');
     print_msg('  custom [on|off|<target>] - Toggle/configure custom tracking mode.');
     print_msg('  drk [100|200]            - Set/toggle Chaosbringer goal (100 = DRK, 200 = Blade of Death).');
+    print_msg('  nyzul [0-100|auto]       - View/set Nyzul floor for Vigil weapons (alias: floor).');
     print_msg('  dynamis                  - Toggle pausing WS points in Dynamis.');
     print_msg('  tooweak                  - Toggle skipping mobs checked as Too Weak.');
     print_msg('  verbose                  - Toggle per-hit chat messages.');
@@ -1117,6 +1431,27 @@ ashita.events.register('command', 'wstracker_command_cb', function (e)
         settings.save();
         print_msg(string.format('Chaosbringer goal set to %d kills (%s).', new_target, new_target == 100 and 'Blade of Darkness' or 'Blade of Death'));
         return;
+    elseif (cmd == 'nyzul' or cmd == 'floor') then
+        local arg = args[3] and args[3]:lower() or nil;
+        if (arg == nil) then
+            refresh_nyzul_from_key_items(false);
+            print_msg(string.format('Nyzul Isle Floor: %d (%s) -> Vigil weapon requirement: %d WS points. Use /wspt nyzul <0-100|auto> to change.', s.nyzul.floor, get_nyzul_source_label(), get_vigil_target()));
+        elseif (arg == 'auto') then
+            s.nyzul.source = 'unset';
+            s.nyzul.floor  = 0;
+            refresh_nyzul_from_key_items(false);
+            apply_nyzul_target_to_vigil_weapons(true);
+            settings.save();
+            print_msg(string.format('Nyzul Isle auto-detection enabled: Floor %d (%s) -> %d WS points.', s.nyzul.floor, get_nyzul_source_label(), get_vigil_target()));
+        else
+            local f = parse_int(arg);
+            if (f == nil or f < 0 or f > 100) then
+                print_error('Usage: /wspt nyzul [0-100|auto]');
+                return;
+            end
+            set_nyzul_floor_manual(f, true);
+        end
+        return;
     end
 
     -- Commands operating on the currently active tracked weapon (or custom mode)
@@ -1165,6 +1500,8 @@ ashita.events.register('command', 'wstracker_command_cb', function (e)
         entry.target = val;
         if (item_id == CHAOSBRINGER_ID) then
             s.chaosbringer_target = val;
+        elseif (info.mode == 'vigil') then
+            entry.custom_target = true;
         end
         entry.notified = (entry.points >= entry.target);
         settings.save();
