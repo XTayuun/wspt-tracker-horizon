@@ -1,8 +1,8 @@
 --[[
 * WSTracker v2.0.0
-* Ashita v4 addon for HorizonXI to track Weapon Skill points on Trial (300)
-* and KSNM Latent (500) weapons, plus melee killing blows for Chaosbringer
-* (Blade of Darkness: 100 / Blade of Death: 200).
+* Ashita v4 addon for HorizonXI to track Weapon Skill points on WSNM Trial (300),
+* KSNM Latent (500), and ToAU / Nyzul Vigil (250) weapons, plus melee killing
+* blows for Chaosbringer (Blade of Darkness: 100 / Blade of Death: 200).
 *
 * Repository: https://github.com/XTayuun/wspt-tracker-horizon
 --]]
@@ -10,7 +10,7 @@
 addon.name    = 'WSTracker';
 addon.author  = 'Xua';
 addon.version = '2.0.0';
-addon.desc    = 'Tracks Weapon Skill points for Trial/Latent weapons and melee kills for Chaosbringer on HorizonXI.';
+addon.desc    = 'Tracks Weapon Skill points for Trial/Latent/Vigil weapons and melee kills for Chaosbringer on HorizonXI.';
 addon.link    = 'https://github.com/XTayuun/wspt-tracker-horizon';
 
 require('common');
@@ -38,6 +38,7 @@ local MELEE_KILL_WINDOW_S  = 3.0;
 
 -- Skillchain Additional Effect message IDs (0x28 AddEffect.Message)
 local SC_BONUS_MAP = {
+    -- Standard Skillchain damage messages (288-301)
     [288] = { bonus = 4, level = 3, name = 'Light' },
     [289] = { bonus = 4, level = 3, name = 'Darkness' },
     [290] = { bonus = 2, level = 2, name = 'Gravitation' },
@@ -52,11 +53,31 @@ local SC_BONUS_MAP = {
     [299] = { bonus = 1, level = 1, name = 'Scission' },
     [300] = { bonus = 1, level = 1, name = 'Detonation' },
     [301] = { bonus = 1, level = 1, name = 'Impaction' },
-    [302] = { bonus = 4, level = 3, name = 'Radiance' },
-    [303] = { bonus = 4, level = 3, name = 'Umbra' },
+
+    -- Absorbed Skillchain messages (385-398; enemy heals, still grants WS points)
+    [385] = { bonus = 4, level = 3, name = 'Light' },
+    [386] = { bonus = 4, level = 3, name = 'Darkness' },
+    [387] = { bonus = 2, level = 2, name = 'Gravitation' },
+    [388] = { bonus = 2, level = 2, name = 'Fragmentation' },
+    [389] = { bonus = 2, level = 2, name = 'Distortion' },
+    [390] = { bonus = 2, level = 2, name = 'Fusion' },
+    [391] = { bonus = 1, level = 1, name = 'Compression' },
+    [392] = { bonus = 1, level = 1, name = 'Liquefaction' },
+    [393] = { bonus = 1, level = 1, name = 'Induration' },
+    [394] = { bonus = 1, level = 1, name = 'Reverberation' },
+    [395] = { bonus = 1, level = 1, name = 'Transfixion' },
+    [396] = { bonus = 1, level = 1, name = 'Scission' },
+    [397] = { bonus = 1, level = 1, name = 'Detonation' },
+    [398] = { bonus = 1, level = 1, name = 'Impaction' },
+
+    -- Radiance & Umbra (damage 767-768, absorbed 769-770)
+    [767] = { bonus = 4, level = 3, name = 'Radiance' },
+    [768] = { bonus = 4, level = 3, name = 'Umbra' },
+    [769] = { bonus = 4, level = 3, name = 'Radiance' },
+    [770] = { bonus = 4, level = 3, name = 'Umbra' },
 };
 
--- Valid Weapon Skill hit message IDs (filters out Steal/Mug/JA/miss disguised as category 3)
+-- Valid Weapon Skill hit message IDs (filters out Steal 125/153, Mug 129/244, JA, and misses disguised as category 3)
 local VALID_WS_MESSAGES = {
     [103] = true, -- Skill recovers HP
     [185] = true, -- Standard WS damage
@@ -119,7 +140,7 @@ local NON_MELEE_CATEGORIES = {
     [15] = true, -- Rune Fencer ability
 };
 
--- Supported Weapon Database (all 29 verified HorizonXI / FFXI item IDs)
+-- Supported Weapon Database (all 49 verified HorizonXI / FFXI item IDs)
 local WEAPON_DB = {
     -- Dark Knight Unlock / Blade of Death
     [16607] = { name = 'Chaosbringer',       target = 100, mode = 'chaosbringer', slot = SLOT_MAIN },
@@ -155,12 +176,35 @@ local WEAPON_DB = {
     [18378] = { name = 'Subduer',            target = 500, mode = 'latent',       slot = SLOT_MAIN },
     [17207] = { name = 'Expunger',           target = 500, mode = 'latent',       slot = SLOT_RANGED },
     [17275] = { name = 'Coffinmaker',        target = 500, mode = 'latent',       slot = SLOT_RANGED },
+
+    -- ToAU / Nyzul Vigil Weapons (250 pts default)
+    [17742] = { name = 'Vorpal Sword',       target = 250, mode = 'vigil',        slot = SLOT_MAIN },
+    [17743] = { name = 'Wightslayer',        target = 250, mode = 'vigil',        slot = SLOT_MAIN },
+    [17744] = { name = 'Brave Blade',        target = 250, mode = 'vigil',        slot = SLOT_MAIN },
+    [17956] = { name = 'Double Axe',         target = 250, mode = 'vigil',        slot = SLOT_MAIN },
+    [18003] = { name = 'Swordbreaker',       target = 250, mode = 'vigil',        slot = SLOT_MAIN },
+    [18034] = { name = 'Dancing Dagger',     target = 250, mode = 'vigil',        slot = SLOT_MAIN },
+    [18120] = { name = 'Radiant Lance',      target = 250, mode = 'vigil',        slot = SLOT_MAIN },
+    [18426] = { name = 'Sasuke Katana',      target = 250, mode = 'vigil',        slot = SLOT_MAIN },
+    [18443] = { name = 'Windslicer',         target = 250, mode = 'vigil',        slot = SLOT_MAIN },
+    [18492] = { name = 'Sturdy Axe',         target = 250, mode = 'vigil',        slot = SLOT_MAIN },
+    [18589] = { name = "Mage's Staff",       target = 250, mode = 'vigil',        slot = SLOT_MAIN },
+    [18590] = { name = 'Scepter Staff',      target = 250, mode = 'vigil',        slot = SLOT_MAIN },
+    [18592] = { name = 'Elder Staff',        target = 250, mode = 'vigil',        slot = SLOT_MAIN },
+    [18719] = { name = 'Killer Bow',         target = 250, mode = 'vigil',        slot = SLOT_RANGED },
+    [18720] = { name = 'Quicksilver',        target = 250, mode = 'vigil',        slot = SLOT_RANGED },
+    [18753] = { name = 'Burning Fists',      target = 250, mode = 'vigil',        slot = SLOT_MAIN },
+    [18754] = { name = 'Inferno Claws',      target = 250, mode = 'vigil',        slot = SLOT_MAIN },
+    [18851] = { name = 'Werebuster',         target = 250, mode = 'vigil',        slot = SLOT_MAIN },
+    [18944] = { name = 'Death Sickle',       target = 250, mode = 'vigil',        slot = SLOT_MAIN },
+    [19102] = { name = 'Main Gauche',        target = 250, mode = 'vigil',        slot = SLOT_MAIN },
 };
 
 local MODE_STYLES = {
     chaosbringer = { label = 'Chaosbringer (DRK)', color = { 1.0, 0.35, 0.35, 1.0 } },
     trial        = { label = 'WS Unlock Trial',    color = { 0.45, 1.0, 0.55, 1.0 } },
     latent       = { label = 'KSNM Latent',        color = { 0.45, 0.80, 1.0, 1.0 } },
+    vigil        = { label = 'Mythic Vigil',       color = { 0.80, 0.55, 1.0, 1.0 } },
     custom       = { label = 'Custom',             color = { 1.0, 0.82, 0.35, 1.0 } },
 };
 
@@ -374,7 +418,7 @@ local function get_equipped_item_id(slot)
     local container = bit.band(bit.rshift(equipment.Index, 8), 0xFF);
     local index     = bit.band(equipment.Index, 0xFF);
     local item      = inv:GetContainerItem(container, index);
-    if (item == nil) then
+    if (item == nil or item.Id == 0 or item.Count == 0) then
         return 0;
     end
 

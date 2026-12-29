@@ -1,6 +1,6 @@
 # WSTracker
 
-WSTracker is a lightweight **Ashita v4** addon for **HorizonXI** that tracks Weapon Skill points for **WSNM Trial weapons (300 pts)**, **KSNM Latent weapons (500 pts)**, and **melee killing blows for Chaosbringer (100 / 200 kills)**.
+WSTracker is a lightweight **Ashita v4** addon for **HorizonXI** that tracks Weapon Skill points for **WSNM Trial weapons (300 pts)**, **KSNM Latent weapons (500 pts)**, **ToAU / Nyzul Vigil weapons (250 pts default)**, and **melee killing blows for Chaosbringer (100 / 200 kills)**.
 
 Because the server does not expose WS point totals in client item extdata (`0x20`), WSTracker inspects your incoming `0x28` (Action) and `0x29` (Battle Message) packets directly using bounds-checked bit unpacking aligned with the FFXI `0x28` packet layout.
 
@@ -10,8 +10,8 @@ Because the server does not expose WS point totals in client item extdata (`0x20
 - **Live Main & Ranged Slot Detection**: Monitors both your **Main** slot (`0`) and **Ranged** slot (`2`) immediately upon equipping, and credits melee WSs to Main and Archery/Marksmanship WSs (IDs `192–221`) to Ranged.
 - **Accurate Chaosbringer Tracking (DRK)**: Weapon Skill kills do **not** count for Chaosbringer. WSTracker correlates regular/critical melee attacks (`0x28` category `1`) with defeat messages (`0x29` message `6`), warns on non-melee kills, and supports both **Blade of Darkness (100 kills)** and **Blade of Death (200 kills)**.
 - **Full WS & Skillchain Accuracy**:
-  - Filters out Category 3 Job Abilities (such as THF Steal/Mug), misses, and parries.
-  - Credits Guarded and Blocked WSs, HP/MP drain WSs (`187`, `225`), MP recovery WSs like Starlight/Moonlight (`224`), HP recovery/absorbed WSs (`103`, `238`), and status/no-effect WS hits (`186`, `189`, `194`, `242`, `243`).
+  - Filters out Category 3 Job Abilities (such as THF Steal `125`/`153` and Mug `129`/`244`), misses, and parries.
+  - Credits Guarded and Blocked WSs, HP/MP drain WSs (`187`, `225`), MP recovery WSs like Starlight/Moonlight (`224`), HP recovery/absorbed WSs (`103`, `238`), status/no-effect WS hits (`186`, `189`, `194`, `242`, `243`), and **absorbed Skillchains (`385–398`)** as well as Radiance/Umbra (`767–770`).
   - Fast-path filters packets to your own character server ID before parsing.
 - **HorizonXI Safeguards**:
   - **Pause in Dynamis** (enabled by default): skips WS point accumulation inside Dynamis zones (where WS points do not count). Chaosbringer melee kills continue to count normally.
@@ -41,7 +41,11 @@ Because the server does not expose WS point totals in client item extdata (`0x20
 - **Main**: Destroyers, Dissector, Gondo-Shizunori, Gravedigger, Heart Snatcher, Michishiba, Morgenstern, Rampager, Retributor, Senjuinrikio, Subduer, Thyrsusstab
 - **Ranged**: Coffinmaker, Expunger
 
-> If you want to track a weapon that isn't listed above, enable custom tracking mode with `/wspt custom on` (or `/wspt custom <target>`).
+### ToAU / Nyzul Vigil Weapons (250 pts default)
+- **Main**: Brave Blade, Burning Fists, Dancing Dagger, Death Sickle, Double Axe, Elder Staff, Inferno Claws, Mage's Staff, Main Gauche, Radiant Lance, Sasuke Katana, Scepter Staff, Sturdy Axe, Swordbreaker, Vorpal Sword, Werebuster, Wightslayer, Windslicer
+- **Ranged**: Killer Bow, Quicksilver
+
+> Tip: Use `/wspt target <n>` if you need to adjust a Vigil weapon's goal for a lower Runic Disc floor, or enable custom tracking mode with `/wspt custom on` (or `/wspt custom <target>`) for unlisted weapons.
 
 ## Installation
 
@@ -58,6 +62,13 @@ Because the server does not expose WS point totals in client item extdata (`0x20
 1. Download [`wstracker/wstracker.lua`](wstracker/wstracker.lua).
 2. Place it at `Ashita/addons/wstracker/wstracker.lua`.
 3. Run `/addon load wstracker` in game.
+
+## Settings & Compatibility
+
+- **Ashita Compatibility**: Compatible with both **Ashita 4.16** and **Ashita 4.3**.
+- **Settings File Location**: Settings are automatically created and saved as Lua files (not `.json`) at:
+  `Ashita/config/addons/wstracker/<CharName>_<ServerId>/settings.lua`
+  (If the file isn't created, double-check that the addon is inside the `Ashita/addons/wstracker/` subfolder and that Windows/UAC isn't blocking writes to your Ashita folder.)
 
 ## Commands
 
