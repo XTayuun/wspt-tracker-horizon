@@ -1,68 +1,84 @@
-WSTracker
+# WSTracker
 
-WSTracker is a lightweight, accurate Ashita v4 addon designed to track Weapon Skill points for WS Unlocks, Breakable Weapon Unlocks, and the Dark Knight Job Unlock quest.
+WSTracker is a lightweight **Ashita v4** addon for **HorizonXI** that tracks Weapon Skill points for **WSNM Trial weapons (300 pts)**, **KSNM Latent weapons (500 pts)**, and **melee killing blows for Chaosbringer (100 / 200 kills)**.
 
-Unlike other trackers that rely on simple text scanning or guesswork, WSTracker uses recursive packet parsing to read the server's incoming action packets. This ensures 100% accuracy in detecting Skillchain bonuses (Level 1, 2, and 3) even in complex combat situations involving multiple targets or buffs.
-Key Features
+Because the server does not expose WS point totals in client item extdata (`0x20`), WSTracker inspects your incoming `0x28` (Action) and `0x29` (Battle Message) packets directly using bounds-checked bit unpacking aligned with the FFXI `0x28` packet layout.
 
-    Smart Weapon Detection: Automatically detects your equipped weapon and switches modes instantly:
+## Key Features
 
-        Latent Weapons (300 pts): Automatically sets target to 300 and enables Skillchain bonuses.
+- **Per-Weapon Progress & Character Persistence**: Tracks points separately for each weapon ID per character via Ashita's `settings` library. Swapping weapons preserves progress without mixing counters or polluting non-trial weapons.
+- **Live Main & Ranged Slot Detection**: Monitors both your **Main** slot (`0`) and **Ranged** slot (`2`) immediately upon equipping, and credits melee WSs to Main and Archery/Marksmanship WSs (IDs `192–221`) to Ranged.
+- **Accurate Chaosbringer Tracking (DRK)**: Weapon Skill kills do **not** count for Chaosbringer. WSTracker correlates regular/critical melee attacks (`0x28` category `1`) with defeat messages (`0x29` message `6`), warns on non-melee kills, and supports both **Blade of Darkness (100 kills)** and **Blade of Death (200 kills)**.
+- **Full WS & Skillchain Accuracy**:
+  - Filters out Category 3 Job Abilities (such as THF Steal/Mug), misses, and parries.
+  - Credits Guarded and Blocked WSs, HP/MP drain WSs (`187`, `225`), MP recovery WSs like Starlight/Moonlight (`224`), HP recovery/absorbed WSs (`103`, `238`), and status/no-effect WS hits (`186`, `189`, `194`, `242`, `243`).
+  - Fast-path filters packets to your own character server ID before parsing.
+- **HorizonXI Safeguards**:
+  - **Pause in Dynamis** (enabled by default): skips WS point accumulation inside Dynamis zones (where WS points do not count). Chaosbringer melee kills continue to count normally.
+  - **Skip Too Weak** (enabled by default): skips WS points on mobs you `/check`ed as *Too Weak to be worthwhile*. Chaosbringer melee kills still count on *Too Weak* mobs.
+- **Movable ImGui Overlay**: Displays weapon name, mode badge, progress bar with percentage and remaining count, quick `-1` / `+1` / `Reset` buttons, and a `100` / `200` goal toggle for Chaosbringer. Automatically hides when logged out or in cutscenes/events, and supports optional auto-hide when no tracked weapon is equipped.
+- **Legacy v1.0 Migration**: Automatically migrates saved progress from v1.0 settings files without breaking `display.visible`.
 
-        Broken Weapons (500 pts): Automatically sets target to 500 for WS unlock quests.
+## Skillchain Point Math
 
-        Chaosbringer (100 kills): Automatically enters "DRK Quest Mode" (Target 100, no SC bonuses).
+| Action | Bonus | Total Points |
+| :--- | :---: | :---: |
+| Solo WS or Skillchain Opener | +0 | **1** |
+| Closing Level 1 Skillchain | +1 | **2** |
+| Closing Level 2 Skillchain | +2 | **3** |
+| Closing Level 3 Skillchain (Light / Darkness / Radiance / Umbra) | +4 | **5** |
 
-    Accurate Skillchain Math: Correctly calculates points based on the trial rules:
+## Supported Weapons
 
-        Base WS: +1 point
+### Dark Knight Quest (Melee Killing Blows)
+- **Chaosbringer** (Main) — `100` kills (*Blade of Darkness*) or `200` kills (*Blade of Death*)
 
-        Level 1 SC: +1 bonus (Total 2)
+### WSNM Trial Weapons (300 pts)
+- **Main**: Axe of Trials, Club of Trials, Dagger of Trials, Knuckles of Trials, Kodachi of Trials, Pick of Trials, Pole of Trials, Sapara of Trials, Scythe of Trials, Spear of Trials, Sword of Trials, Tachi of Trials
+- **Ranged**: Bow of Trials, Gun of Trials
 
-        Level 2 SC: +2 bonus (Total 3)
+### KSNM Latent Weapons (500 pts)
+- **Main**: Destroyers, Dissector, Gondo-Shizunori, Gravedigger, Heart Snatcher, Michishiba, Morgenstern, Rampager, Retributor, Senjuinrikio, Subduer, Thyrsusstab
+- **Ranged**: Coffinmaker, Expunger
 
-        Level 3 SC: +4 bonus (Total 5)
+> If you want to track a weapon that isn't listed above, enable custom tracking mode with `/wspt custom on` (or `/wspt custom <target>`).
 
-    Visual Progress Bar: A movable, minimal on-screen interface showing your exact progress.
+## Installation
 
-    Completion Alerts: Notifies you in chat and visually when a trial is complete.
+### Option 1: GitHub Release Zip (Recommended)
+1. Download `wstracker.zip` from the [latest release](https://github.com/XTayuun/wspt-tracker-horizon/releases/latest).
+2. Extract the `wstracker` folder into your Ashita addons directory so the path is:
+   `Ashita/addons/wstracker/wstracker.lua`
+3. Load the addon in game:
+   ```text
+   /addon load wstracker
+   ```
 
-Supported Weapons
+### Option 2: Manual File Download
+1. Download [`wstracker/wstracker.lua`](wstracker/wstracker.lua).
+2. Place it at `Ashita/addons/wstracker/wstracker.lua`.
+3. Run `/addon load wstracker` in game.
 
-WSTracker currently contains an internal database for the following:
+## Commands
 
-    Job Unlock: Chaosbringer (Dark Knight)
+All commands accept either `/wspt` or `/wstracker`.
 
-    WS Unlock (300 Pts): Sword of Trials, Club of Trials, Pole of Trials, Scythe of Trials, etc.
+| Command | Description |
+| :--- | :--- |
+| `/wspt help` | Print command list in chat. |
+| `/wspt show` / `hide` / `toggle` | Show, hide, or toggle the overlay window. |
+| `/wspt autohide` | Toggle auto-hiding the overlay when no tracked weapon is equipped. |
+| `/wspt reset` | Reset the active weapon (or custom) counter to `0`. |
+| `/wspt set <n>` | Set the active progress counter to `<n>` (`>= 0`). |
+| `/wspt add <n>` | Add or subtract a signed integer `<n>` from active progress. |
+| `/wspt target <n>` | Set the active target goal to `<n>` (`>= 1`). |
+| `/wspt custom [on\|off\|<target>]` | Enable, disable, or configure custom tracking mode. |
+| `/wspt drk [100\|200]` | Set or toggle the Chaosbringer goal (`100` = *Blade of Darkness*, `200` = *Blade of Death*). |
+| `/wspt dynamis` | Toggle pausing WS points in Dynamis zones (default: ON). |
+| `/wspt tooweak` | Toggle skipping WS points on mobs `/check`ed as *Too Weak* (default: ON). |
+| `/wspt verbose` | Toggle per-hit chat messages (default: ON). |
+| `/wspt list` | List saved progress for all tracked weapons. |
 
-    Enhanced Crit Weapons (500 Pts): Destroyers, Hofud, Valkkyrie's Fork, Sandung, etc.
+## License
 
-Note: If you equip a weapon not in the database, the addon defaults to "Standard Mode" (300 pts) but allows you to manually set the target.
-
-Installation
-
-    Download wstracker.lua.
-
-    Place the file in your Ashita addons folder:
-    Ashita/addons/wstracker/wstracker.lua
-
-    Load the addon in game:
-
-    /addon load wstracker
-
-
-Commands
-
-Command,Description
-
-/wspt reset,Resets the current point counter to 0.
-
-/wspt set <number>,"Manually sets the current points (e.g., /wspt set 150)."
-
-/wspt target <number>,"Manually changes the target goal (e.g., /wspt target 500)."
-
-/wspt drk,"Manually toggles ""DRK Mode"" (disables Skillchain bonuses)."
-
-WSTracker listens for incoming 0x28 (Action) packets. Instead of scanning the entire packet blindly, it uses a recursive bit-unpacker to navigate the packet structure. It specifically locates the AdditionalEffect field where Skillchain messages are stored.
-
-This method eliminates "false positives" (where damage numbers are mistaken for Skillchain IDs) and ensures that bonuses are applied only once per action.
+MIT License — see [LICENSE](LICENSE).
